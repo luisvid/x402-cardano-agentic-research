@@ -1,0 +1,75 @@
+import { describe, it, expect, vi } from "vitest";
+
+// Mock logger to prevent index.ts side effects (commander parse)
+vi.mock("../index.js", () => ({
+  logger: { info: vi.fn(), debug: vi.fn(), error: vi.fn(), warn: vi.fn() },
+}));
+
+import { BudgetTracker } from "../client/budget.js";
+
+function createConfig(overrides: Record<string, unknown> = {}) {
+  return {
+    GATEWAY_URL: "http://localhost:8200",
+    BUYER_CARDANO_SEED_PHRASE: "",
+    BUYER_CARDANO_PRIVATE_KEY: "ed25519_sk1test",
+    BLOCKFROST_PROJECT_ID: "preprod_test",
+    GEIA_API_KEY: "",
+    GEIA_API_BASE: "https://api.saia.ai/",
+    BUYER_LLM_MODEL: "vertex_ai/gemini-2.5-pro",
+    LOG_LEVEL: "info" as const,
+    MOCK_MODE: false,
+    DAILY_BUDGET_USD: 0.10,
+    PER_REQUEST_LIMIT_USD: 0.05,
+    ...overrides,
+  };
+}
+
+describe("BudgetTracker", () => {
+  it("allows purchase within limits", () => {
+    const budget = new BudgetTracker(createConfig());
+    const check = budget.checkBudget("basic");
+    expect(check.allowed).toBe(true);
+  });
+
+  it("rejects unknown tier", () => {
+    const budget = new BudgetTracker(createConfig());
+    const check = budget.checkBudget("platinum");
+    expect(check.allowed).toBe(false);
+    expect(check.reason).toContain("Unknown tier");
+  });
+
+  it("rejects tier exceeding per-request limit", () => {
+    const budget = new BudgetTracker(
+      createConfig({ PER_REQUEST_LIMIT_USD: 0.02 }),
+    );
+    const check = budget.checkBudget("pro"); // $0.03
+    expect(check.allowed).toBe(false);
+    expect(check.reason).toContain("per-request limit");
+  });
+
+  it("rejects when daily budget exhausted", () => {
+    const budget = new BudgetTracker(
+      createConfig({ DAILY_BUDGET_USD: 0.04, PER_REQUEST_LIMIT_USD: 0.05 }),
+    );
+    budget.recordSpend("pro");
+    const check = budget.checkBudget("pro");
+    expect(check.allowed).toBe(false);
+    expect(check.reason).toContain("Daily budget exhausted");
+  });
+
+  it("tracks spending correctly", () => {
+    const budget = new BudgetTracker(createConfig());
+    budget.recordSpend("basic"); // $0.01
+    budget.recordSpend("pro"); // $0.03
+    const status = budget.getStatus();
+    expect(status.dailySpent).toBeCloseTo(0.04);
+    expect(status.remaining).toBeCloseTo(0.06);
+  });
+
+  it("returns tier price", () => {
+    expect(BudgetTracker.getTierPrice("basic")).toBe(0.01);
+    expect(BudgetTracker.getTierPrice("pro")).toBe(0.03);
+    expect(BudgetTracker.getTierPrice("deep")).toBe(0.05);
+    expect(BudgetTracker.getTierPrice("unknown")).toBeUndefined();
+  });
+});
